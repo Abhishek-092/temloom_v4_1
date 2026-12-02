@@ -1507,14 +1507,6 @@ async function triggerScenario(id) {
   // Switch to cockpit tab so the user visibly sees the live updates
   switchTab('cockpit');
 
-  const names = {
-    1: '1. Link Congestion & Queue Saturation',
-    2: '2. BGP / OSPF Control-Plane Flap',
-    3: '3. IPSec Rekey & Anti-Replay Drop',
-    4: '4. SD-WAN Controller Policy Drift'
-  };
-  showToast('⚡ Injecting Scenario: ' + (names[id] || id) + '...');
-
   try {
     const res = await fetch('/api/scenarios/run', {
       method: 'POST',
@@ -1523,10 +1515,8 @@ async function triggerScenario(id) {
     });
     const d = await res.json();
     await refreshState();
-    showToast('✓ Active: ' + (names[id] || id));
   } catch (err) {
     console.error('Failed to trigger scenario:', err);
-    showToast('✕ Simulation error: ' + err, true);
   }
 }
 
