@@ -88,7 +88,8 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
     entity_id = spec.get("entity_canonical_id", "core:mpls:link:mpls-link-mab-1")
     issue_cat = spec.get("issue_category", "LINK_CONGESTION")
     score = float(spec.get("anomaly_score", 0.89))
-    tti = spec.get("estimated_tti_min", 6.50)
+    raw_tti = spec.get("estimated_tti_min", 6.50)
+    tti = float(raw_tti) if raw_tti is not None else None
     util_val = float(spec.get("utilization_mbps", 88.4))
 
     lo_b, hi_b, _, fresh_conf = conformal.compute_interval(util_val + 8.0, missing_fraction_5m=0.0)
@@ -169,14 +170,14 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
         ),
     )
 
-    pb_id = corr["playbook_id"] if corr["playbook_id"] != "PB-NONE" else "PB-STEER-BULK-AF21"
-    pb = get_playbook(pb_id)
+    pb_id = corr["playbook_id"] if corr["playbook_id"] != "PB-NONE" else ("PB-NONE" if issue_cat == "NORMAL" else "PB-STEER-BULK-AF21")
+    pb = get_playbook(pb_id) if pb_id != "PB-NONE" else {"forward_commands": ["# No remediation required — network operating within nominal SLA bounds"], "rollback_commands": []}
     rem = safety_gate.validate_remediation_plan(
         incident_id=inc_id,
         playbook_id=pb_id,
         autonomy_execution_mode=corr["autonomy_execution_mode"],
         current_backup_load_mbps=18.0,
-        diverted_traffic_mbps=28.0,
+        diverted_traffic_mbps=0.0 if issue_cat == "NORMAL" else 28.0,
         backup_capacity_mbps=100.0,
         is_ambiguous=rca.is_ambiguous,
         freshness_state="FRESH",
@@ -186,7 +187,7 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
     ctx = StructuredIncidentContext(
         incident_id=inc_id,
         bucket_15s_utc_ms=now_ms,
-        severity="CRITICAL" if rca.priority_score >= 75.0 else "HIGH",
+        severity="LOW" if issue_cat == "NORMAL" else ("CRITICAL" if rca.priority_score >= 75.0 else "HIGH"),
         epistemic_state=rca.epistemic_rca_state,
         freshness_state="FRESH",
         service_sla_tag="voip",
@@ -270,6 +271,28 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
         affected_nodes = ["ce-hub", "ce-branch1", "ce-branch2"]
         affected_links = [{"u": "ce-hub", "v": "pe1", "status": "warning"}, {"u": "ce-hub", "v": "ce-branch1", "status": "warning"}]
 
+    elif issue_cat == "NORMAL":
+        friendly_q1 = f"All systems nominal on {short_target}. No SLA degradation or fault predicted."
+        friendly_q2 = f"Telemetry within baseline: utilization at {util_val:.1f} Mbps, RTT at {spec.get('rtt_mean_ms', 11.2):.1f} ms, and zero queue drops."
+        friendly_q3 = "No corrective action required. Continuous 15s monitoring and digital twin corroboration remain active."
+        top_feats = [
+            f"Traffic Utilization: {util_val:.1f} Mbps (nominal)",
+            f"Round-Trip Delay: {spec.get('rtt_mean_ms', 11.2):.1f} ms (baseline)",
+            f"Queue Discards: {spec.get('queue_drops_pps', 0.0):.1f} packets/sec",
+        ]
+        telemetry_cards = [
+            {"name": "Throughput", "val": f"{util_val:.1f} Mbps", "sub": "Nominal (< 80 Mbps)"},
+            {"name": "Buffer Discards", "val": f"{spec.get('queue_drops_pps', 0.0):.1f} pps", "sub": "Zero congestion"},
+            {"name": "Round-Trip Delay", "val": f"{spec.get('rtt_mean_ms', 11.2):.1f} ms", "sub": "Within SLA"},
+        ]
+        checklist = [
+            "Health Check: All MPLS links, BGP peers, IPSec tunnels, and SD-WAN policies nominal.",
+            "Corroboration: Predictive models and deterministic Digital Twin agree (no divergence).",
+            "Remediation: No change required (STANDBY).",
+        ]
+        affected_nodes = []
+        affected_links = []
+
     else:  # LINK_CONGESTION
         friendly_q1 = f"Predicted Link Congestion & Queue Saturation on {short_target} in ~{tti:.1f} minutes before SLA is impacted."
         friendly_q2 = f"Physical telemetry signals indicate elevated risk: traffic volume reached {util_val:.1f} Mbps with queue buffer drops and latency drift."
@@ -302,7 +325,7 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
         "freshness_state": ctx.freshness_state,
         "fault_class": display_name,
         "confidence": score,
-        "ttf": int(tti * 60),
+        "ttf": int(tti * 60) if tti is not None else 0,
         "execution_mode": rem.autonomy_execution_mode,
         "action": pb_id,
         "rationale": friendly_q2,
@@ -546,6 +569,7 @@ def inject_fault_endpoint(req: FaultInjectReq):
 
 
 SCENARIO_META = {
+    0: ("Normal Session: Healthy / Nominal", "All links, routing sessions, IPSec tunnels, and SD-WAN policies operating within nominal SLA bounds.", "Healthy"),
     1: ("Scenario A: Link Congestion & Queue Drop", "Sudden 30 Mbps traffic surge on pe1 causing queue buffer saturation on pe1:p1 core link.", "rate"),
     2: ("Scenario B: BGP / OSPF Control-Plane Flap", "Repeated BGP session flapping on pe1 triggering route damping penalties.", "flap"),
     3: ("Scenario C: IPSec Rekey & Anti-Replay Drop", "StrongSwan IKEv2 child-SA expiration causing packet drops across branch tunnels.", "loss"),
