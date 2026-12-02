@@ -895,6 +895,9 @@ pre.cli-block {
             </ul>
 
             <div class="btn-group">
+              <button class="btn btn-secondary" id="btn-simulate-fix" onclick="simulateCurrentRemediation()" style="border-color:var(--cyan);color:var(--cyan);">
+                <span>Simulate Fix (Pre-Check)</span>
+              </button>
               <button class="btn btn-approve" id="btn-approve" onclick="executeCurrentRemediation()">
                 <span>Approve & Apply (2PC)</span>
               </button>
@@ -908,6 +911,7 @@ pre.cli-block {
                 <span>Ask Copilot</span>
               </button>
             </div>
+            <div id="sim-fix-result" style="display:none;margin-top:12px;padding:12px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid var(--border-light);"></div>
           </div>
 
         </div>
@@ -1253,29 +1257,41 @@ function updateSituationUI(inc) {
     `).join('');
   }
 
+  // Clear previous pre-change simulation preview when switching incidents
+  const simBox = document.getElementById('sim-fix-result');
+  if (simBox) {
+    simBox.style.display = 'none';
+    simBox.innerHTML = '';
+  }
+
   // Update Status Badge
   const badge = document.getElementById('situation-status-badge');
+  const simFixBtn = document.getElementById('btn-simulate-fix');
   const remStatus = inc.remediation ? (inc.remediation.execution_status || inc.remediation.twophase_commit_state) : 'PENDING';
   if (isNormal || remStatus === 'NOMINAL') {
     badge.textContent = 'NOMINAL / HEALTHY';
     badge.style.background = 'var(--emerald-bg)';
     badge.style.color = 'var(--emerald)';
+    if (simFixBtn) simFixBtn.style.display = 'none';
     document.getElementById('btn-approve').style.display = 'none';
     document.getElementById('btn-reject').style.display = 'none';
   } else if (remStatus === 'CONFIRMED_OUTCOME' || remStatus === 'COMMITTED') {
     badge.textContent = 'REMEDIATED';
     badge.style.background = 'var(--emerald-bg)';
     badge.style.color = 'var(--emerald)';
+    if (simFixBtn) simFixBtn.style.display = 'none';
     document.getElementById('btn-approve').style.display = 'none';
     document.getElementById('btn-reject').style.display = 'none';
   } else if (remStatus === 'REJECTED') {
     badge.textContent = 'DEFERRED';
     badge.style.background = 'rgba(255,255,255,0.05)';
     badge.style.color = 'var(--text-dim)';
+    if (simFixBtn) simFixBtn.style.display = 'inline-flex';
   } else {
     badge.textContent = 'ACTION REQUIRED';
     badge.style.background = 'var(--rose-bg)';
     badge.style.color = 'var(--rose)';
+    if (simFixBtn) simFixBtn.style.display = 'inline-flex';
     document.getElementById('btn-approve').style.display = 'inline-flex';
     document.getElementById('btn-reject').style.display = 'inline-flex';
   }
@@ -1500,6 +1516,63 @@ function updateLinksTable(inc) {
 function inspectNode(nodeId, label) {
   askCopilot('What is the operational health of ' + nodeId + '?');
   switchTab('copilot');
+}
+
+// Pre-Change Fix Simulation (Dry-Run before 2PC)
+async function simulateCurrentRemediation() {
+  if (!currentIncident) return;
+  const btn = document.getElementById('btn-simulate-fix');
+  const box = document.getElementById('sim-fix-result');
+  if (btn) btn.textContent = 'Simulating...';
+  try {
+    const res = await fetch('/api/remediation/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ incident_id: currentIncident.incident_id })
+    });
+    const d = await res.json();
+    if (!box) return;
+    const passed = !!d.simulation_passed;
+    const borderCol = passed ? 'var(--emerald)' : 'var(--rose)';
+    const badgeBg = passed ? 'var(--emerald-bg)' : 'var(--rose-bg)';
+    const badgeCol = passed ? 'var(--emerald)' : 'var(--rose)';
+    const stageRows = (d.stages || []).map(s => `
+      <div style="display:flex;justify-content:space-between;font-size:11px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.05);">
+        <span><strong style="color:${s.passed ? 'var(--emerald)' : 'var(--rose)'};">${s.passed ? 'PASS' : 'FAIL'}</strong> &middot; ${s.stage}</span>
+        <span style="color:var(--text-muted);">${s.detail}</span>
+      </div>
+    `).join('');
+    const winner = (d.clonal_scores && d.clonal_scores.winner) ? d.clonal_scores.winner : 'CLONE_REROUTED_OVERLAY';
+    box.style.display = 'block';
+    box.style.borderColor = borderCol;
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-weight:700;font-size:12px;color:var(--cyan);">Pre-Change Digital Twin Simulation (${d.playbook_id})</span>
+        <span style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:4px;background:${badgeBg};color:${badgeCol};">${passed ? 'SAFE TO APPLY (2PC)' : 'BLOCKED'}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;font-size:11px;">
+        <div style="background:rgba(255,255,255,0.03);padding:8px;border-radius:6px;">
+          <div style="color:var(--text-dim);font-weight:600;margin-bottom:2px;">BEFORE FIX (${d.target_entity})</div>
+          <div>Load: <strong>${d.before.util_mbps} Mbps</strong> &middot; RTT: <strong>${d.before.rtt_ms} ms</strong></div>
+          <div>Drops: <strong>${d.before.queue_drops_pps} pps</strong> &middot; State: <span style="color:var(--rose);">${d.before.sla_status}</span></div>
+        </div>
+        <div style="background:rgba(16,185,129,0.06);padding:8px;border-radius:6px;">
+          <div style="color:var(--emerald);font-weight:600;margin-bottom:2px;">PROJECTED AFTER FIX (${winner})</div>
+          <div>Load: <strong>${d.after.util_mbps} Mbps</strong> &middot; Backup: <strong>${d.after.backup_util_pct}%</strong> (${d.after.backup_headroom_pct}% free)</div>
+          <div>M/M/1/K RTT: <strong>${d.after.rtt_ms} ms</strong> &middot; Drops: <strong>${d.after.queue_drops_pps} pps</strong></div>
+        </div>
+      </div>
+      <div>${stageRows}</div>
+    `;
+  } catch (err) {
+    if (box) {
+      box.style.display = 'block';
+      box.style.borderColor = 'var(--rose)';
+      box.innerHTML = `<span style="color:var(--rose);font-size:12px;">Simulation error: ${err}</span>`;
+    }
+  } finally {
+    if (btn) btn.innerHTML = '<span>Simulate Fix (Pre-Check)</span>';
+  }
 }
 
 // Action Handlers
