@@ -253,6 +253,7 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
 
     elif issue_cat == "POLICY_DRIFT":
         friendly_q1 = f"Predicted SD-WAN Controller Policy Drift on {short_target} in ~{tti:.1f} minutes before SLA is impacted."
+        friendly_q1_detail = "Edge router policy hash diverged from the central controller golden template, causing priority AF41 traffic to miss SLA steering."
         friendly_q2 = "Local edge routing policy hash (0x8A1B) diverged from central controller golden configuration (0x3F9E)."
         friendly_q3 = f"Recommended action: Execute {pb_id} to re-synchronize local edge rules with central orchestrator."
         top_feats = [
@@ -275,6 +276,7 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
 
     elif issue_cat == "NORMAL":
         friendly_q1 = f"All systems nominal on {short_target}. No SLA degradation or fault predicted."
+        friendly_q1_detail = "All MPLS core links, BGP/OSPF routing sessions, IPSec tunnels, and SD-WAN policies are operating well within SLA thresholds."
         friendly_q2 = f"Telemetry within baseline: utilization at {util_val:.1f} Mbps, RTT at {spec.get('rtt_mean_ms', 11.2):.1f} ms, and zero queue drops."
         friendly_q3 = "No corrective action required. Continuous 15s monitoring and digital twin corroboration remain active."
         top_feats = [
@@ -297,6 +299,7 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
 
     else:  # LINK_CONGESTION
         friendly_q1 = f"Predicted Link Congestion & Queue Saturation on {short_target} in ~{tti:.1f} minutes before SLA is impacted."
+        friendly_q1_detail = "Telemetry trend indicates bandwidth saturation will cross critical SLA thresholds within minutes. Non-critical traffic will begin dropping unless remediated."
         friendly_q2 = f"Physical telemetry signals indicate elevated risk: traffic volume reached {util_val:.1f} Mbps with queue buffer drops and latency drift."
         friendly_q3 = f"Recommended action: Execute {pb_id}. Backup path has 72% available capacity, and automated pre-change safety checks passed."
         top_feats = [
@@ -332,6 +335,7 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
         "action": pb_id,
         "rationale": friendly_q2,
         "q1": friendly_q1,
+        "q1_detail": friendly_q1_detail,
         "q2": friendly_q2,
         "q3": friendly_q3,
         "top_features": top_feats,
@@ -342,7 +346,7 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
         "paths_impacted": rca.affected_services,
         "prediction": pred.model_dump(),
         "rca": rca.model_dump(),
-        "remediation": rem.model_dump(),
+        "remediation": {**rem.model_dump(), **({"execution_status": "NOMINAL"} if issue_cat == "NORMAL" else {})},
         "copilot": cop_brief,
         "mitigation_commands": pb["forward_commands"],
         "rollback_commands": pb["rollback_commands"],
@@ -484,10 +488,8 @@ def get_system_metrics():
 
 @app.get("/api/metrics/live")
 def get_live_metrics():
-    has_congestion = any(
-        (inc.get("prediction", {}).get("issue_category") == "LINK_CONGESTION")
-        for inc in ACTIVE_INCIDENTS.values()
-    )
+    latest_inc = ACTIVE_INCIDENTS[INCIDENT_ORDER[-1]] if INCIDENT_ORDER else {}
+    has_congestion = latest_inc.get("prediction", {}).get("issue_category") == "LINK_CONGESTION"
     pe1_p1_util = 88.4 if has_congestion else 42.0
     pe1_p1_status = "warning" if has_congestion else "ok"
     return {
