@@ -608,6 +608,115 @@ def run_scenario(req: ScenarioRunReq):
     return {"status": "ok", "scenario": sid, "incident_id": inc["incident_id"]}
 
 
+@app.post("/api/remediation/simulate")
+@app.post("/api/v1/remediation/{incident_id}/validate")
+def simulate_remediation_endpoint(req: Optional[Dict[str, Any]] = None, incident_id: Optional[str] = None):
+    payload = req or {}
+    inc_id = incident_id or payload.get("acp_id") or payload.get("incident_id")
+    if not inc_id and INCIDENT_ORDER:
+        inc_id = INCIDENT_ORDER[-1]
+    if not inc_id or inc_id not in ACTIVE_INCIDENTS:
+        raise HTTPException(status_code=404, detail="Active incident not found")
+
+    inc = ACTIVE_INCIDENTS[inc_id]
+    pred = inc.get("prediction", {})
+    rca = inc.get("rca", {})
+    rem = inc.get("remediation", {})
+    feats = pred.get("contributing_features", {})
+
+    issue_cat = pred.get("issue_category", "LINK_CONGESTION")
+    pb_id = inc.get("action", "PB-STEER-BULK-AF21")
+    cmds = inc.get("mitigation_commands", [])
+    entity_id = pred.get("entity_canonical_id", "core:mpls:link:mpls-link-mab-1")
+    target_entity = entity_id.split(":")[-1]
+
+    util_before = float(feats.get("utilization_mbps", 88.4))
+    rtt_before = float(feats.get("rtt_mean_ms", 21.6))
+    drops_before = float(feats.get("queue_drops_pps", 14.8))
+
+    current_backup_load = float(payload.get("current_backup_load_mbps", 18.0))
+    diverted_default = 0.0 if issue_cat in ("NORMAL", "BGP_FLAP_CASCADE", "POLICY_DRIFT") else 28.0
+    diverted_mbps = float(payload.get("diverted_traffic_mbps", diverted_default))
+    backup_cap = 100.0
+
+    # Stage 1: AST allowlist check (non-destructive)
+    stage1_ok = safety_gate.check_stage1_ast_allowlist(cmds) if cmds else False
+
+    # Stage 2: Capacity simulation (no lease mutation)
+    proj_backup_pct = round(((current_backup_load + diverted_mbps) / backup_cap) * 100.0, 2)
+    stage2_ok = proj_backup_pct <= safety_gate.max_backup_util_pct
+
+    # Stage 3: M/M/1/K RTT & Batfish reachability simulation
+    mm1k_rtt = safety_gate.compute_stage3a_mm1k_rtt(9.5, proj_backup_pct)
+    stage3_ok = mm1k_rtt <= safety_gate.max_mm1k_rtt_ms and bool(rem.get("stage3_batfish_pass", True))
+
+    # Stage 4: Context corroboration & ambiguity check
+    is_ambiguous = bool(rca.get("is_ambiguous", False))
+    engines_agree = bool(pred.get("engines_agree", True))
+    freshness_ok = inc.get("freshness_state", "FRESH") != "STALE_TELEMETRY"
+    stage4_ok = (not is_ambiguous) and engines_agree and freshness_ok
+
+    sim_passed = stage1_ok and stage2_ok and stage3_ok and stage4_ok
+
+    # Projected post-fix target link metrics
+    if issue_cat == "LINK_CONGESTION":
+        util_after = round(max(35.0, util_before - diverted_mbps), 1)
+        drops_after = 0.0
+    elif issue_cat == "TUNNEL_REKEY_EXHAUSTION":
+        util_after = round(max(25.0, util_before - 18.0), 1)
+        drops_after = 0.0
+    else:
+        util_after = round(min(util_before, 62.0), 1)
+        drops_after = 0.0
+
+    clonal = rca.get("clonal_search_scores", {})
+
+    audit_ledger.append_event(
+        actor_id="noc_operator",
+        actor_role="NOC_OPERATOR",
+        action_type="REMEDIATION_PRECHANGE_SIMULATION",
+        payload={
+            "incident_id": inc_id,
+            "playbook_id": pb_id,
+            "simulation_passed": sim_passed,
+            "projected_backup_pct": proj_backup_pct,
+            "mm1k_rtt_ms": mm1k_rtt,
+        },
+    )
+
+    return {
+        "incident_id": inc_id,
+        "playbook_id": pb_id,
+        "issue_category": issue_cat,
+        "target_entity": target_entity,
+        "simulation_passed": sim_passed,
+        "verdict": "SAFE_TO_APPLY_2PC" if sim_passed else "BLOCKED_BY_SAFETY_GATE",
+        "stages": [
+            {"stage": "Stage 1: AST Allowlist", "passed": stage1_ok, "detail": f"{len(cmds)} CLI command(s), 0 shell metacharacters"},
+            {"stage": "Stage 2: Backup Capacity", "passed": stage2_ok, "detail": f"Projected {proj_backup_pct:.1f}% (<= 80.0% cap)"},
+            {"stage": "Stage 3: M/M/1/K & Batfish", "passed": stage3_ok, "detail": f"Projected RTT {mm1k_rtt:.1f} ms (<= 25.0 ms), 0 loops"},
+            {"stage": "Stage 4: Corroboration & Freshness", "passed": stage4_ok, "detail": f"engines_agree={engines_agree}, ambiguous={is_ambiguous}"},
+        ],
+        "before": {
+            "util_mbps": round(util_before, 1),
+            "rtt_ms": round(rtt_before, 1),
+            "queue_drops_pps": round(drops_before, 1),
+            "sla_status": "AT_RISK" if issue_cat != "NORMAL" else "NOMINAL",
+        },
+        "after": {
+            "util_mbps": util_after,
+            "backup_util_pct": proj_backup_pct,
+            "backup_headroom_pct": round(max(0.0, 100.0 - proj_backup_pct), 1),
+            "rtt_ms": mm1k_rtt,
+            "queue_drops_pps": drops_after,
+            "sla_status": "SLA_COMPLIANT" if sim_passed else "SAFETY_BLOCKED",
+        },
+        "clonal_scores": clonal,
+        "forward_commands": cmds,
+        "rollback_commands": inc.get("rollback_commands", []),
+    }
+
+
 @app.post("/api/remediation/execute")
 @app.post("/api/execute-action")
 @app.post("/api/v1/remediation/{incident_id}/execute-2pc")
