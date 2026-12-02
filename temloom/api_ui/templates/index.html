@@ -803,6 +803,7 @@ pre.cli-block {
 
   <div class="sim-toolbar">
     <span class="sim-label">Simulate Event:</span>
+    <button class="btn-sim" id="sim-btn-0" onclick="triggerScenario(0)">0. Normal Session</button>
     <button class="btn-sim active" id="sim-btn-1" onclick="triggerScenario(1)">1. Link Congestion</button>
     <button class="btn-sim" id="sim-btn-2" onclick="triggerScenario(2)">2. BGP Flap</button>
     <button class="btn-sim" id="sim-btn-3" onclick="triggerScenario(3)">3. IPSec Rekey</button>
@@ -1184,8 +1185,12 @@ function updateSituationUI(inc) {
   
   // Q1
   document.getElementById('q1-headline').textContent = inc.q1 || inc.headline || 'Imminent Failure Detected';
-  const ttfMin = inc.ttf ? (inc.ttf / 60).toFixed(1) : '5.0';
-  document.getElementById('lead-time-pill').textContent = '~' + ttfMin + ' min';
+  if (inc.severity === 'LOW' || inc.ttf === 0) {
+    document.getElementById('lead-time-pill').textContent = 'Nominal';
+  } else {
+    const ttfMin = inc.ttf ? (inc.ttf / 60).toFixed(1) : '5.0';
+    document.getElementById('lead-time-pill').textContent = '~' + ttfMin + ' min';
+  }
 
   // Q2
   document.getElementById('q2-headline').textContent = 'Telemetry Root Cause: ' + (inc.fault_class || 'Congestion');
