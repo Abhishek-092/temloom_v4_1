@@ -204,6 +204,7 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
 
     if issue_cat == "BGP_FLAP_CASCADE":
         friendly_q1 = f"Predicted BGP Control-Plane Flap on {short_target} in ~{tti:.1f} minutes before SLA is impacted."
+        friendly_q1_detail = "BGP session instability and route-flap damping penalties are rising on edge peering. Core convergence will degrade unless stabilized."
         friendly_q2 = "Repeated BGP session flapping on edge router pe1 is triggering RFC 2439 route damping penalty and routing churn."
         friendly_q3 = f"Recommended action: Execute {pb_id} to demote flapping peer local-preference and stabilize core routing."
         top_feats = [
@@ -226,6 +227,7 @@ def create_full_incident_from_spec(spec: Dict[str, Any], simulate_ambiguity: boo
 
     elif issue_cat == "TUNNEL_REKEY_EXHAUSTION":
         friendly_q1 = f"Predicted IPSec Tunnel Rekey Exhaustion on {short_target} in ~{tti:.1f} minutes before SLA is impacted."
+        friendly_q1_detail = "IKEv2 Child-SA lifetime is nearing hard expiration while anti-replay drop counters climb. Encrypted branch traffic faces imminent drops."
         friendly_q2 = "StrongSwan IKEv2 Child-SA lifetime expiring in 15 seconds; anti-replay window overflow detected on branch tunnel."
         friendly_q3 = f"Recommended action: Execute {pb_id} to initiate hitless Child-SA rekey and steer VoIP traffic to backup tunnel."
         top_feats = [
