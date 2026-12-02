@@ -1164,14 +1164,6 @@ async function refreshState() {
 }
 
 // Toast Notification Helper
-function hideToast() {
-  const t = document.getElementById('sim-toast');
-  if (!t) return;
-  clearTimeout(window._toastTimer);
-  t.className = 'sim-toast';
-  t.textContent = '';
-}
-
 function showToast(msg, isError = false) {
   const t = document.getElementById('sim-toast');
   if (!t) return;
@@ -1493,10 +1485,6 @@ async function rejectCurrentRemediation() {
 
 // Scenario Trigger
 async function triggerScenario(id) {
-  // Dismiss any currently displayed popup/modal or toast when changing simulations
-  closeCliModal();
-  hideToast();
-
   // Update button active state immediately
   document.querySelectorAll('.btn-sim').forEach((b, i) => {
     b.classList.remove('active');
